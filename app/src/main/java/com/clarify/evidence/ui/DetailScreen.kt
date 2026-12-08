@@ -24,12 +24,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +57,9 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.clarify.evidence.data.EvidenceItem
 import com.clarify.evidence.data.EvidenceStore
+import com.clarify.evidence.media.Annotation
+import com.clarify.evidence.media.AnnotationKind
+import com.clarify.evidence.media.CompareEngine
 import com.clarify.evidence.media.FilterEngine
 import com.clarify.evidence.media.FilterInstance
 import com.clarify.evidence.media.FilterType
@@ -64,11 +72,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private enum class WorkspaceTab(val label: String) {
     FILTERS("Filters"),
-    SETTINGS("Filter Settings"),
+    SETTINGS("Settings"),
     HISTORY("History"),
+    EXAMINE("Examine"),
     INFO("Info")
 }
 
@@ -109,6 +119,21 @@ fun DetailScreen(
     var lastTunedId by remember { mutableStateOf<String?>(null) }
     var lastTuneAt by remember { mutableLongStateOf(0L) }
 
+    // Examine mode: comparison is a view state, annotations are overlays stored beside the chain.
+    var annotations by remember(initial.id) { mutableStateOf<List<Annotation>>(emptyList()) }
+    var annotationsLoaded by remember(initial.id) { mutableStateOf(false) }
+    var annotationTool by remember(initial.id) { mutableStateOf(AnnotationTool.OFF) }
+    var compareMode by remember(initial.id) { mutableStateOf(CompareMode.SINGLE) }
+    var blinkMs by remember(initial.id) { mutableFloatStateOf(700f) }
+    var wipe by remember(initial.id) { mutableFloatStateOf(0.5f) }
+    var overlay by remember(initial.id) { mutableFloatStateOf(0.5f) }
+    var diffGain by remember(initial.id) { mutableFloatStateOf(4f) }
+    var difference by remember(initial.id) { mutableStateOf<Bitmap?>(null) }
+    var differenceNote by remember(initial.id) { mutableStateOf<String?>(null) }
+    var pendingTextPoint by remember(initial.id) { mutableStateOf<Offset?>(null) }
+    var textDraft by remember { mutableStateOf("") }
+    var confirmClearAnnotations by remember { mutableStateOf(false) }
+
     val isVideo = item.kind == "video"
     val durationMs = (item.durationMs ?: 0L).coerceAtLeast(1L)
     val selected = chain.firstOrNull { it.id == selectedId }
@@ -122,6 +147,7 @@ fun DetailScreen(
 
     fun handleBack() {
         if (chainLoaded) runCatching { store.saveChain(item, chain) }
+        if (annotationsLoaded) runCatching { store.saveAnnotations(item, annotations) }
         onBack()
     }
 
@@ -208,6 +234,42 @@ fun DetailScreen(
         if (chain.isEmpty()) return
         commit(emptyList(), "clear")
         selectedId = null
+    }
+
+    fun addAnnotation(kind: AnnotationKind, start: Offset, end: Offset) {
+        if (kind != AnnotationKind.TEXT && (end - start).getDistance() < 0.004f) return
+        annotations = annotations + Annotation(
+            id = UUID.randomUUID().toString(),
+            kind = kind,
+            startX = start.x.coerceIn(0f, 1f),
+            startY = start.y.coerceIn(0f, 1f),
+            endX = end.x.coerceIn(0f, 1f),
+            endY = end.y.coerceIn(0f, 1f),
+            frameMs = if (isVideo) frameMs else null
+        )
+    }
+
+    fun addTextAnnotation(point: Offset, text: String) {
+        val label = text.trim()
+        if (label.isEmpty()) return
+        annotations = annotations + Annotation(
+            id = UUID.randomUUID().toString(),
+            kind = AnnotationKind.TEXT,
+            startX = point.x.coerceIn(0f, 1f),
+            startY = point.y.coerceIn(0f, 1f),
+            endX = point.x.coerceIn(0f, 1f),
+            endY = point.y.coerceIn(0f, 1f),
+            text = label,
+            frameMs = if (isVideo) frameMs else null
+        )
+    }
+
+    fun deleteAnnotation(id: String) {
+        annotations = annotations.filterNot { it.id == id }
+    }
+
+    fun clearAnnotations() {
+        annotations = emptyList()
     }
 
     fun exportRender() {
@@ -302,6 +364,7 @@ fun DetailScreen(
         val chainSnapshot = chain
         val itemSnapshot = item
         val frameSnapshot = frameMs
+        val annotationsSnapshot = annotations
         scope.launch {
             busy = true
             val outcome = withContext(Dispatchers.IO) {
@@ -331,7 +394,8 @@ fun DetailScreen(
                         chain = chainSnapshot,
                         sourcePreview = sourcePreview,
                         outputPreview = outputPreview,
-                        frameMs = if (isVideo) frameSnapshot else null
+                        frameMs = if (isVideo) frameSnapshot else null,
+                        annotations = annotationsSnapshot
                     )
                     val updated = store.addOperation(
                         item = itemSnapshot,
@@ -341,6 +405,9 @@ fun DetailScreen(
                             append("(${chainSnapshot.count { it.enabled }} enabled of ${chainSnapshot.size}) ")
                             append("and integrity check")
                             if (isVideo) append(" · frame at ${timecode(frameSnapshot)}")
+                            if (annotationsSnapshot.isNotEmpty()) {
+                                append(" · ${annotationsSnapshot.size} annotations")
+                            }
                         },
                         output = "${report.file.name} · SHA-256 ${report.sha256}"
                     )
@@ -367,6 +434,9 @@ fun DetailScreen(
         selectedId = saved.lastOrNull()?.id
         tab = if (saved.isEmpty()) WorkspaceTab.FILTERS else WorkspaceTab.SETTINGS
         chainLoaded = true
+        val savedAnnotations = withContext(Dispatchers.IO) { store.loadAnnotations(initial) }
+        annotations = savedAnnotations
+        annotationsLoaded = true
     }
 
     LaunchedEffect(initial.id, frameMs) {
@@ -382,13 +452,13 @@ fun DetailScreen(
         loadingBase = false
     }
 
-    LaunchedEffect(base, chain, bypass) {
+    LaunchedEffect(base, chain) {
         val source = base
         if (source == null) {
             processed = null
             return@LaunchedEffect
         }
-        if (bypass || chain.none { it.enabled }) {
+        if (chain.none { it.enabled }) {
             processed = source
             return@LaunchedEffect
         }
@@ -408,6 +478,32 @@ fun DetailScreen(
         }
     }
 
+    LaunchedEffect(compareMode, base, processed, diffGain) {
+        if (compareMode != CompareMode.DIFFERENCE) {
+            difference = null
+            differenceNote = null
+            return@LaunchedEffect
+        }
+        val input = base
+        val output = processed
+        if (input == null || output == null) {
+            difference = null
+            differenceNote = "Waiting for the source and chain output."
+            return@LaunchedEffect
+        }
+        if (input.width != output.width || input.height != output.height) {
+            difference = null
+            differenceNote = "Difference needs matching dimensions; Rotate/Flip changes them."
+            return@LaunchedEffect
+        }
+        delay(80)
+        val result = withContext(Dispatchers.Default) {
+            runCatching { CompareEngine.difference(input, output, diffGain) }.getOrNull()
+        }
+        difference = result
+        differenceNote = if (result == null) "Difference could not be rendered." else null
+    }
+
     LaunchedEffect(chain, chainLoaded) {
         if (!chainLoaded) return@LaunchedEffect
         delay(250)
@@ -417,11 +513,24 @@ fun DetailScreen(
         outcome.onFailure { status = "Chain not saved: ${it.message}" }
     }
 
+    LaunchedEffect(annotations, annotationsLoaded) {
+        if (!annotationsLoaded) return@LaunchedEffect
+        delay(250)
+        withContext(Dispatchers.IO) {
+            runCatching { store.saveAnnotations(item, annotations) }
+        }.onFailure { status = "Annotations not saved: ${it.message}" }
+    }
+
     val latestChain by rememberUpdatedState(chain)
     val latestLoaded by rememberUpdatedState(chainLoaded)
+    val latestAnnotations by rememberUpdatedState(annotations)
+    val latestAnnotationsLoaded by rememberUpdatedState(annotationsLoaded)
     DisposableEffect(initial.id) {
         onDispose {
             if (latestLoaded) runCatching { store.saveChain(item, latestChain) }
+            if (latestAnnotationsLoaded) {
+                runCatching { store.saveAnnotations(item, latestAnnotations) }
+            }
         }
     }
 
@@ -514,9 +623,41 @@ fun DetailScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
+            WorkspaceTab.EXAMINE -> ExaminePanel(
+                compareMode = compareMode,
+                onCompareMode = {
+                    compareMode = it
+                    if (it != CompareMode.SINGLE) annotationTool = AnnotationTool.OFF
+                },
+                blinkMs = blinkMs,
+                onBlinkMs = { blinkMs = it },
+                wipe = wipe,
+                onWipe = { wipe = it },
+                overlay = overlay,
+                onOverlay = { overlay = it },
+                diffGain = diffGain,
+                onDiffGain = { diffGain = it },
+                differenceNote = differenceNote,
+                annotations = annotations,
+                annotationTool = annotationTool,
+                onAnnotationTool = {
+                    annotationTool = it
+                    if (it != AnnotationTool.OFF) {
+                        compareMode = CompareMode.SINGLE
+                        bypass = false
+                    }
+                },
+                imageWidth = processed?.width ?: base?.width ?: 0,
+                imageHeight = processed?.height ?: base?.height ?: 0,
+                onDeleteAnnotation = ::deleteAnnotation,
+                onClearAnnotations = { confirmClearAnnotations = true },
+                modifier = Modifier.fillMaxSize()
+            )
+
             WorkspaceTab.INFO -> InfoPanel(
                 item = item,
                 chain = chain,
+                annotationCount = annotations.size,
                 integrity = integrity,
                 preview = if (bypass) base else (processed ?: base),
                 outputs = outputs,
@@ -547,16 +688,26 @@ fun DetailScreen(
 
     val viewer: @Composable (Modifier) -> Unit = { modifier ->
         ViewerPane(
-            bitmap = when {
-                bypass -> base
-                processed != null -> processed
-                else -> base
-            },
+            source = base,
+            output = processed ?: base,
             exhibitName = item.name,
-            bypassed = bypass,
+            showInput = bypass,
+            compareMode = compareMode,
+            difference = difference,
+            differenceNote = differenceNote,
+            blinkMs = blinkMs.roundToInt(),
+            wipe = wipe,
+            overlay = overlay,
+            annotations = annotations.filter { !isVideo || it.isOnFrame(frameMs, item.frameRate) },
+            annotationTool = annotationTool,
             loading = loadingBase,
             rendering = rendering,
             frameMs = if (isVideo) frameMs else null,
+            onAddAnnotation = { kind, start, end -> addAnnotation(kind, start, end) },
+            onRequestText = { point ->
+                pendingTextPoint = point
+                textDraft = ""
+            },
             modifier = modifier
         )
     }
@@ -570,6 +721,64 @@ fun DetailScreen(
                 onSeek = { frameMs = it.coerceIn(0L, durationMs) }
             )
         }
+    }
+
+    if (confirmClearAnnotations) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAnnotations = false },
+            containerColor = Workbench.PanelRaised,
+            title = { Text("Clear annotations?", fontSize = 15.sp, color = Workbench.Text) },
+            text = {
+                Text(
+                    "This removes all ${annotations.size} overlay annotations from this exhibit. " +
+                        "The evidence pixels, filter chain and exported files are unchanged.",
+                    fontSize = 12.sp,
+                    color = Workbench.Muted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clearAnnotations()
+                        confirmClearAnnotations = false
+                    }
+                ) { Text("CLEAR ALL") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAnnotations = false }) { Text("CANCEL") }
+            }
+        )
+    }
+
+    val textPoint = pendingTextPoint
+    if (textPoint != null) {
+        AlertDialog(
+            onDismissRequest = { pendingTextPoint = null },
+            containerColor = Workbench.PanelRaised,
+            title = { Text("Add label", fontSize = 15.sp, color = Workbench.Text) },
+            text = {
+                OutlinedTextField(
+                    value = textDraft,
+                    onValueChange = { textDraft = it.take(60) },
+                    singleLine = false,
+                    maxLines = 3,
+                    label = { Text("Label", fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        addTextAnnotation(textPoint, textDraft)
+                        pendingTextPoint = null
+                    },
+                    enabled = textDraft.isNotBlank()
+                ) { Text("ADD LABEL") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTextPoint = null }) { Text("CANCEL") }
+            }
+        )
     }
 
     Column(
@@ -647,7 +856,45 @@ fun DetailScreen(
                 glyph = WbGlyph.EYE,
                 label = "Show Input",
                 active = bypass,
-                onClick = { bypass = !bypass }
+                onClick = {
+                    bypass = !bypass
+                    if (bypass) annotationTool = AnnotationTool.OFF
+                }
+            )
+            ToolButton(
+                glyph = WbGlyph.SPLIT,
+                label = "Compare",
+                active = compareMode != CompareMode.SINGLE,
+                onClick = {
+                    // A quick way into comparison without leaving the viewer.
+                    annotationTool = AnnotationTool.OFF
+                    compareMode = when (compareMode) {
+                        CompareMode.SINGLE -> CompareMode.SIDE
+                        CompareMode.SIDE -> CompareMode.BLINK
+                        CompareMode.BLINK -> CompareMode.DIFFERENCE
+                        CompareMode.DIFFERENCE -> CompareMode.WIPE
+                        CompareMode.WIPE -> CompareMode.OVERLAY
+                        CompareMode.OVERLAY -> CompareMode.SINGLE
+                    }
+                    tab = if (compareMode == CompareMode.SINGLE) tab else WorkspaceTab.EXAMINE
+                }
+            )
+            ToolButton(
+                glyph = WbGlyph.ANNOTATE,
+                label = "Annotate",
+                active = annotationTool != AnnotationTool.OFF,
+                onClick = {
+                    annotationTool = if (annotationTool == AnnotationTool.OFF) {
+                        AnnotationTool.ARROW
+                    } else {
+                        AnnotationTool.OFF
+                    }
+                    if (annotationTool != AnnotationTool.OFF) {
+                        compareMode = CompareMode.SINGLE
+                        bypass = false
+                        tab = WorkspaceTab.EXAMINE
+                    }
+                }
             )
             RibbonDivider()
             ToolButton(

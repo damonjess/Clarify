@@ -50,19 +50,42 @@ fun DenseSlider(
     onChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    DenseValueSlider(
+        label = param.label,
+        value = value,
+        min = param.min,
+        max = param.max,
+        enabled = enabled,
+        display = { param.format(it) },
+        onChange = { onChange(param.clamp(it)) },
+        modifier = modifier
+    )
+}
+
+/** The same dense slider for values that are not a [FilterParam], such as compare settings. */
+@Composable
+fun DenseValueSlider(
+    label: String,
+    value: Float,
+    min: Float,
+    max: Float,
+    enabled: Boolean,
+    display: (Float) -> String,
+    onChange: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val latestOnChange by rememberUpdatedState(onChange)
-    val latestParam by rememberUpdatedState(param)
 
     Column(modifier = modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = param.label,
+                text = label,
                 fontSize = 10.5.sp,
                 color = if (enabled) Workbench.Text else Workbench.Faint,
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = param.format(value),
+                text = display(value),
                 fontSize = 10.5.sp,
                 fontFamily = Workbench.Monospace,
                 color = if (enabled) Workbench.Accent else Workbench.Faint
@@ -74,21 +97,21 @@ fun DenseSlider(
                 .fillMaxWidth()
                 .height(22.dp)
                 .semantics {
-                    contentDescription = param.label
+                    contentDescription = label
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         current = value,
-                        range = param.min..param.max
+                        range = min..max
                     )
                     setProgress { target ->
                         if (!enabled) {
                             false
                         } else {
-                            latestOnChange(latestParam.clamp(target))
+                            latestOnChange(target.coerceIn(min, max))
                             true
                         }
                     }
                 }
-                .pointerInput(enabled) {
+                .pointerInput(enabled, min, max) {
                     if (!enabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -96,8 +119,7 @@ fun DenseSlider(
                         fun emitAt(x: Float) {
                             val width = size.width.toFloat().coerceAtLeast(1f)
                             val fraction = (x / width).coerceIn(0f, 1f)
-                            val spec = latestParam
-                            latestOnChange(spec.clamp(spec.min + fraction * (spec.max - spec.min)))
+                            latestOnChange(min + fraction * (max - min))
                         }
 
                         emitAt(down.position.x)
@@ -114,7 +136,8 @@ fun DenseSlider(
         ) {
             val centerY = size.height / 2f
             val track = 3.dp.toPx()
-            val fraction = ((value - param.min) / (param.max - param.min)).coerceIn(0f, 1f)
+            val span = (max - min).takeIf { it > 0f } ?: 1f
+            val fraction = ((value - min) / span).coerceIn(0f, 1f)
             drawLine(
                 color = Workbench.BorderStrong,
                 start = Offset(0f, centerY),

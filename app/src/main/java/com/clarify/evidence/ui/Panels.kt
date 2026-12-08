@@ -775,6 +775,7 @@ fun VideoTimeline(
 fun InfoPanel(
     item: EvidenceItem,
     chain: List<FilterInstance>,
+    annotationCount: Int,
     integrity: Boolean?,
     preview: Bitmap?,
     outputs: List<File>,
@@ -880,6 +881,21 @@ fun InfoPanel(
                 }
             }
         }
+
+        SectionLabel("Overlay annotations", trailing = "$annotationCount MARKS")
+        Text(
+            if (annotationCount == 0) {
+                "No annotations. The Examine tab can add arrows, boxes, labels and pixel measurements."
+            } else {
+                "$annotationCount overlay annotation${if (annotationCount == 1) "" else "s"} " +
+                    "stored with this exhibit. They are drawn on the report's comparison image and " +
+                    "listed in its annotations section."
+            },
+            fontSize = 9.sp,
+            lineHeight = 13.sp,
+            color = Workbench.Faint,
+            modifier = Modifier.padding(vertical = 3.dp)
+        )
 
         SectionLabel("Exported stills", trailing = "${outputs.size} FILES")
         FileShareList(

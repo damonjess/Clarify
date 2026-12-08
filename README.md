@@ -1,10 +1,11 @@
-# Clarify — forensic photo & video review (v0.2)
+# Clarify — forensic photo & video review (v0.3)
 
 An Android app for reviewing photo and video exhibits without ever touching the original file.
 The examination workspace follows the **chain-of-filters** model used by professional forensic
 suites such as Amped FIVE, adapted to a phone: every process is a filter on a non-destructive
-chain, with a library, per-filter settings, a history strip, a viewer with show-input comparison
-and a report that records the chain.
+chain, with a library, per-filter settings, a history strip, a viewer with source/output
+comparison modes, non-destructive annotation overlays and a report that records the chain and the
+marks.
 
 Amped FIVE is a product of Amped Software. Clarify is an independent app and is not affiliated
 with Amped Software.
@@ -19,29 +20,38 @@ with Amped Software.
    or deleted at any time. Filters are never baked into the source.
 3. **Tune it in Filter Settings.** Each filter exposes a small, explicit set of parameters with
    live values. Disabled steps stay in the chain but are skipped.
-4. **Compare with the input.** *Show Input* bypasses the whole chain in the viewer without
-   changing the chain, so the original can be judged side by side with the output.
-5. **Inspect the frame.** Zoom the worked preview from fit to 12×, pan with one finger, and
+4. **Compare with the input.** *Show Input* bypasses the whole chain without changing it. The
+   *Examine* tab adds locked source/output views: side by side, blink, absolute difference, wipe
+   and overlay. The viewer's *Compare* button cycles through the modes; none of them alter the
+   chain or the stored pixels.
+5. **Annotate.** The *Examine* tab also has non-destructive overlay tools: arrows, boxes, text
+   labels and pixel measurements. Annotations are stored with the exhibit in `annotations.json`,
+   normalized to the image, and appear in Single view and in the report. Video marks are tied to
+   the frame where they were placed. They are overlays, not filters, and never change evidence
+   pixels.
+6. **Inspect the frame.** Zoom the worked preview from fit to 12×, pan with one finger, and
 double-tap to return to fit. The viewer never pretends to be source-pixel-accurate: the tab says
 `PREVIEW`, and the *Pixel* control maps one preview pixel to one screen pixel. Videos get a
 timeline that steps by the container's reported frame rate, or shows a 40 ms step when the file
 does not report one.
-6. **Export** a rendered PNG next to the original. The exact enabled chain, in order, the rendered
+7. **Export** a rendered PNG next to the original. The exact enabled chain, in order, the rendered
 pixel dimensions and the hash of the new file are written into the operation log. The ribbon's
 *Share* action (and *Info → Exported stills*) hands the PNG to another app so it is not trapped in
-private storage.
-7. **Verify** the stored original against the hash recorded at import — the tamper check.
-8. **Report** a PDF containing the exhibit details, software version, EXIF summary, hash,
-   verification result, a source/chain-output comparison at the examined video frame, the full
-   saved filter chain (including bypassed steps) and the processing log. The PDF is kept in report
-   storage, listed under *Info → Generated reports* so it can be shared again, and its own SHA-256
-   is appended to the processing log.
+private storage. Overlay annotations are not baked into this PNG; they are reported separately.
+8. **Verify** the stored original against the hash recorded at import — the tamper check.
+9. **Report** a PDF containing the exhibit details, software version, EXIF summary, hash,
+   verification result, a source/chain-output comparison at the examined video frame with the
+   annotations drawn on the output, the annotation list, the full saved filter chain (including
+   bypassed steps) and the processing log. The PDF is kept in report storage, listed under
+   *Info → Generated reports* so it can be shared again, and its own SHA-256 is appended to the
+   processing log.
 
-The chain itself is saved with the exhibit in `chain.json`. Adding, moving, disabling or tuning a
-filter updates that state; export, verification and report generation append timestamped entries
-to the operation log. Undo keeps the last 20 actions and coalesces a parameter drag into one step;
-the History header names the action it will undo. On a wide screen the workspace becomes a two-pane layout with the viewer on
-the left and the filter panels on the right, like a desktop suite; the chain is then selected from
+The chain is saved with the exhibit in `chain.json`; overlay annotations are saved separately in
+`annotations.json`. Adding, moving, disabling or tuning a filter updates the chain; export,
+verification and report generation append timestamped entries to the operation log. Undo keeps the
+last 20 actions and coalesces a parameter drag into one step; the History header names the action
+it will undo. On a wide screen the workspace becomes a two-pane layout with the viewer on the left
+and the filter/examine panels on the right, like a desktop suite; the chain is then selected from
 the History tab.
 
 ## Filter library
@@ -67,14 +77,19 @@ Spatial radii and block sizes are quoted at a **1440 px reference long edge** an
 render size, so a 2 px unsharp radius looks the same in the preview and in a larger export. The
 engine is covered by JVM unit tests (`./gradlew :app:testDebugUnitTest`).
 
-Nothing is added, removed or generated. Bypassed filters are recorded in the report but do not
-contribute to the render.
+Nothing is added, removed or generated by the filters. Bypassed filters are recorded in the report
+but do not contribute to the render. Annotations are overlays: they are listed and drawn in the
+report, but they never modify the evidence pixels.
 
 ## What it does not do yet
 
 - No proprietary CCTV/DVR container support (that needs FFmpeg, phase 2).
-- No deconvolution, CLAHE, stabilization, frame averaging, super resolution, object tracking,
-  photogrammetry or measurement tools.
+- No deconvolution, CLAHE, stabilization, frame averaging, super resolution, object tracking or
+  photogrammetry.
+- No calibrated world-space measurement: measurements are preview pixels. Annotations can be
+  deleted but not moved, resized or edited after placement. Marks are tied to the image orientation
+  at placement, so reordering a Rotate/Flip step afterwards can misalign them.
+- No multi-exhibit comparison: Compare is source against the current chain output.
 - No video playback: clips are scrubbed and single frames are examined.
 - No GPU shader pipeline; filters run on the CPU at a bounded preview/export size. A long spatial
   chain can take a few hundred milliseconds to re-render on a phone.
@@ -112,13 +127,16 @@ Run the engine tests on the JVM:
 | Path | What it is |
 | --- | --- |
 | `media/Filters.kt` | Filter types, parameters, chain model and the pixel engine |
-| `data/EvidenceStore.kt` | Import, hashing, chain persistence, JSON metadata, log, export, verification |
+| `media/Annotations.kt` | Annotation model, normalized coordinates and pixel measurements |
+| `media/CompareEngine.kt` | Testable absolute-difference comparison core |
+| `data/EvidenceStore.kt` | Import, hashing, chain/annotation persistence, JSON metadata, log, export, verification |
 | `media/Imaging.kt` | Bounded bitmap decoding and EXIF rotation |
 | `media/VideoFrames.kt` | Frame extraction and preview scaling |
-| `media/FiltersTest.kt` | JVM tests for point operations, rotations, blur, chain order and bypass |
-| `report/Report.kt` | PDF report writer: chain snapshot, comparison page, version and file hash |
+| `media/FiltersTest.kt`, `media/CompareEngineTest.kt` | JVM tests for filters, comparison and measurements |
+| `report/Report.kt` | PDF report writer: chain snapshot, annotated comparison page, version and file hash |
 | `ui/DetailScreen.kt` | Workspace: header, ribbon, viewer, chain strip, tabs and actions |
-| `ui/Viewer.kt` | Zoom/pan viewer with chain tab and show-input overlay |
+| `ui/Examine.kt` | Compare modes and annotation tool controls |
+| `ui/Viewer.kt` | Zoom/pan comparison viewer and annotation drawing overlay |
 | `ui/Panels.kt` | Filter library, filter settings, history, video timeline, histogram and info |
 | `ui/Theme.kt`, `ui/Icons.kt`, `ui/Controls.kt` | Workbench styling, line icons and dense parameter controls |
 | `MainActivity.kt` | Project browser, import flow, search, sort and thumbnails |
@@ -146,4 +164,12 @@ Run the engine tests on the JVM:
   operation cannot leave a partial file (or an unlogged file) offered for sharing.
 - Report images are decoded from the source at report time, not borrowed from the live viewer, so
   pressing Report immediately after scrubbing a video records the frame that was selected.
+- Annotations use coordinates normalized to the displayed image, so they survive preview scaling and
+  a different screen size. Video marks also store the frame time and are shown only on that frame.
+  They are saved atomically with `annotations.json`, are not part of the filter chain, and are only
+  drawn into the report's comparison image — never into the exported PNG. The report draws the marks
+  for the examined frame and lists every mark with its frame time.
+- Difference mode is an absolute per-channel difference with a user-selectable gain. Like the other
+  compare modes, it is a view-only aid; it does not change per-pixel evidence and is not a measure
+  of evidential dissimilarity.
 - Anything long-running belongs in a foreground service before this app handles hour-long video.

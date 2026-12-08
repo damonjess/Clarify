@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.dp
 enum class WbGlyph {
     IMPORT, EXPORT, SHARE, REPORT, VERIFY, EYE, FIT, ZOOM_IN, ZOOM_OUT,
     FILTER, HISTORY, INFO, BACK, IMAGE, VIDEO, SEARCH, CLOSE,
-    UP, DOWN, TRASH, COPY, UNDO, RESET
+    SPLIT, ANNOTATE, UP, DOWN, TRASH, COPY, UNDO, RESET
 }
 
 @Composable
@@ -205,6 +205,28 @@ fun WbIcon(
                     lineTo(10f * unit, 15f * unit)
                     close()
                 }
+            }
+
+            WbGlyph.SPLIT -> {
+                rect(3f, 5f, 21f, 19f, radius = 1.5f)
+                line(12f, 5f, 12f, 19f)
+                line(6.5f, 9f, 9f, 12f)
+                line(9f, 12f, 6.5f, 15f)
+                line(17.5f, 9f, 15f, 12f)
+                line(15f, 12f, 17.5f, 15f)
+            }
+
+            WbGlyph.ANNOTATE -> {
+                rect(3f, 5f, 19f, 21f, radius = 1.5f)
+                path {
+                    moveTo(13f * unit, 17f * unit)
+                    lineTo(19.5f * unit, 10.5f * unit)
+                    lineTo(22f * unit, 13f * unit)
+                    lineTo(15.5f * unit, 19.5f * unit)
+                    lineTo(12.5f * unit, 20f * unit)
+                    close()
+                }
+                line(13.5f, 17.5f, 16f, 20f)
             }
 
             WbGlyph.SEARCH -> {

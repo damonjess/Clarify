@@ -9,6 +9,8 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import com.clarify.evidence.data.EvidenceItem
 import com.clarify.evidence.data.EvidenceStore
+import com.clarify.evidence.media.Annotation
+import com.clarify.evidence.media.AnnotationKind
 import com.clarify.evidence.media.FilterInstance
 import java.io.File
 import java.io.FileOutputStream
@@ -21,8 +23,8 @@ data class ReportOutput(val file: File, val sha256: String)
 
 /**
  * Builds a PDF that states what the file is, how it was imported, whether the stored copy still
- * matches its recorded hash, the saved filter chain, a source/output comparison, and every
- * processing step performed on it.
+ * matches its recorded hash, the saved filter chain, a source/output comparison with annotations,
+ * and every processing step performed on it.
  */
 object Report {
 
@@ -39,7 +41,8 @@ object Report {
         chain: List<FilterInstance>,
         sourcePreview: Bitmap?,
         outputPreview: Bitmap?,
-        frameMs: Long? = null
+        frameMs: Long? = null,
+        annotations: List<Annotation> = emptyList()
     ): ReportOutput {
         val directory = File(context.filesDir, "reports").apply { mkdirs() }
         val base = item.name.substringBeforeLast('.').take(20)
@@ -71,6 +74,22 @@ object Report {
             style = Paint.Style.STROKE
             strokeWidth = 0.8f
             color = Color.LTGRAY
+        }
+        val annotationInk = Paint().apply {
+            color = Color.rgb(210, 150, 20)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.4f
+            isAntiAlias = true
+            strokeCap = Paint.Cap.ROUND
+        }
+        val annotationText = Paint(body).apply {
+            color = Color.rgb(235, 175, 35)
+            textSize = 8.5f
+            isFakeBoldText = true
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val annotationChip = Paint().apply {
+            color = Color.argb(205, 0, 0, 0)
         }
 
         var pageNumber = 1
@@ -129,6 +148,84 @@ object Report {
             y += height
         }
 
+        fun drawReportLabel(text: String, anchorX: Float, anchorY: Float, image: RectF) {
+            val width = annotationText.measureText(text)
+            val x = anchorX.coerceIn(image.left, (image.right - width).coerceAtLeast(image.left))
+            val y = anchorY.coerceIn(
+                image.top + annotationText.textSize,
+                image.bottom.coerceAtLeast(image.top + annotationText.textSize)
+            )
+            canvas.drawRect(
+                x - 2f,
+                y - annotationText.textSize - 2f,
+                x + width + 2f,
+                y + 2f,
+                annotationChip
+            )
+            canvas.drawText(text, x, y, annotationText)
+        }
+
+        fun drawReportAnnotations(image: RectF, bitmap: Bitmap) {
+            annotations
+                .filter {
+                    it.frameMs == null ||
+                        (frameMs != null && it.isOnFrame(frameMs, item.frameRate))
+                }
+                .forEach { annotation ->
+                val startX = image.left + annotation.startX.coerceIn(0f, 1f) * image.width()
+                val startY = image.top + annotation.startY.coerceIn(0f, 1f) * image.height()
+                val endX = image.left + annotation.endX.coerceIn(0f, 1f) * image.width()
+                val endY = image.top + annotation.endY.coerceIn(0f, 1f) * image.height()
+                when (annotation.kind) {
+                    AnnotationKind.ARROW -> {
+                        canvas.drawLine(startX, startY, endX, endY, annotationInk)
+                        val angle = kotlin.math.atan2(
+                            (endY - startY).toDouble(),
+                            (endX - startX).toDouble()
+                        )
+                        val head = 8f
+                        val leftX = endX - head * kotlin.math.cos(angle - 0.45).toFloat()
+                        val leftY = endY - head * kotlin.math.sin(angle - 0.45).toFloat()
+                        val rightX = endX - head * kotlin.math.cos(angle + 0.45).toFloat()
+                        val rightY = endY - head * kotlin.math.sin(angle + 0.45).toFloat()
+                        canvas.drawLine(endX, endY, leftX, leftY, annotationInk)
+                        canvas.drawLine(endX, endY, rightX, rightY, annotationInk)
+                    }
+
+                    AnnotationKind.BOX -> {
+                        canvas.drawRect(
+                            RectF(
+                                minOf(startX, endX),
+                                minOf(startY, endY),
+                                maxOf(startX, endX),
+                                maxOf(startY, endY)
+                            ),
+                            annotationInk
+                        )
+                    }
+
+                    AnnotationKind.MEASURE -> {
+                        canvas.drawLine(startX, startY, endX, endY, annotationInk)
+                        canvas.drawLine(startX - 4f, startY, startX + 4f, startY, annotationInk)
+                        canvas.drawLine(endX - 4f, endY, endX + 4f, endY, annotationInk)
+                        val pixels = annotation.lengthPx(bitmap.width, bitmap.height)
+                        drawReportLabel(
+                            "${pixels.toInt()} px",
+                            (startX + endX) / 2f,
+                            (startY + endY) / 2f - 4f,
+                            image
+                        )
+                    }
+
+                    AnnotationKind.TEXT -> {
+                        if (annotation.text.isNotBlank()) {
+                            drawReportLabel(annotation.text, startX, startY, image)
+                        }
+                    }
+                }
+            }
+        }
+
         fun drawComparison(source: Bitmap, output: Bitmap) {
             val gap = 14f
             val boxWidth = (PAGE_WIDTH - 2 * LEFT - gap) / 2f
@@ -137,8 +234,8 @@ object Report {
             if (y + boxHeight + captionHeight > PAGE_HEIGHT - BOTTOM) newPage()
             val top = y
 
-            fun draw(bitmap: Bitmap, left: Float) {
-                if (bitmap.width <= 0 || bitmap.height <= 0) return
+            fun draw(bitmap: Bitmap, left: Float): RectF? {
+                if (bitmap.width <= 0 || bitmap.height <= 0) return null
                 val scale = minOf(boxWidth / bitmap.width, boxHeight / bitmap.height)
                 val width = bitmap.width * scale
                 val height = bitmap.height * scale
@@ -150,10 +247,14 @@ object Report {
                 )
                 canvas.drawBitmap(bitmap, null, destination, imagePaint)
                 canvas.drawRect(destination, framePaint)
+                return destination
             }
 
             draw(source, LEFT)
-            draw(output, LEFT + boxWidth + gap)
+            val outputRect = draw(output, LEFT + boxWidth + gap)
+            if (outputRect != null && annotations.isNotEmpty()) {
+                drawReportAnnotations(outputRect, output)
+            }
             val captionY = top + boxHeight + 11f
             canvas.drawText("SOURCE · preview", LEFT, captionY, body)
             canvas.drawText("CHAIN OUTPUT · preview", LEFT + boxWidth + gap, captionY, body)
@@ -215,7 +316,26 @@ object Report {
         }
         spacer()
 
-        line("5. FILTER CHAIN", section)
+        line("5. ANNOTATIONS", section)
+        if (annotations.isEmpty()) {
+            wrapped("No overlay annotations recorded.")
+        } else {
+            wrapped(
+                "Overlay annotations are stored normalized to the image. Marks for the examined " +
+                    "frame are drawn on the chain output in the comparison above; every mark is " +
+                    "listed here with its frame time, and no mark alters any pixels. Measure values " +
+                    "are preview pixels, not calibrated world units."
+            )
+            val width = outputPreview?.width ?: item.width ?: 0
+            val height = outputPreview?.height ?: item.height ?: 0
+            annotations.forEachIndexed { index, annotation ->
+                val frame = annotation.frameMs?.let { " · frame ${frameTime(it)}" } ?: ""
+                wrapped("${index + 1}. ${annotation.summary(width, height)}$frame")
+            }
+        }
+        spacer()
+
+        line("6. FILTER CHAIN", section)
         wrapped("Chain 1 is stored with the exhibit and is the processing state at report time.")
         if (chain.isEmpty()) {
             wrapped("No filters have been added. Exporting would write the stored pixels unchanged.")
@@ -233,7 +353,7 @@ object Report {
         }
         spacer()
 
-        line("6. PROCESSING LOG", section)
+        line("7. PROCESSING LOG", section)
         if (item.operations.isEmpty()) {
             line("No operations recorded.")
         } else {
@@ -247,7 +367,7 @@ object Report {
         }
         spacer()
 
-        line("7. METHOD NOTE", section)
+        line("8. METHOD NOTE", section)
         wrapped(
             "The original file was copied once at import and has not been modified. Every adjustment is a " +
                 "filter in a non-destructive chain: filters are applied on screen, and an export applies the " +
@@ -258,8 +378,9 @@ object Report {
                 "Spatial radii and block sizes are quoted at a 1440-pixel reference long edge and scale with " +
                 "the render size so the preview and the export match. Previews are decoded at up to 1280 " +
                 "pixels on the long edge; exports are decoded below a 4096-pixel sampling bound and each " +
-                "output's rendered dimensions are recorded in the processing log. No content is added, " +
-                "removed or generated. This report records what the tool did; it is not a statement of " +
+                "output's rendered dimensions are recorded in the processing log. Overlay annotations are " +
+                "stored separately and drawn on the comparison image; they never alter evidence pixels. " +
+                "No content is added, removed or generated. This report records what the tool did; it is not a statement of " +
                 "examination-grade validation. Validation records for this build should be produced by the " +
                 "laboratory using it."
         )

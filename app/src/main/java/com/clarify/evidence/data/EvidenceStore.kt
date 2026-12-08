@@ -7,6 +7,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
+import com.clarify.evidence.media.Annotation
+import com.clarify.evidence.media.AnnotationKind
 import com.clarify.evidence.media.FilterInstance
 import com.clarify.evidence.media.FilterType
 import org.json.JSONArray
@@ -65,6 +67,7 @@ data class ExhibitListing(
  *   files/cases/<id>/original.<ext>   the untouched copy
  *   files/cases/<id>/meta.json        hash, details and the operation log
  *   files/cases/<id>/chain.json       the saved, non-destructive filter chain
+ *   files/cases/<id>/annotations.json  saved overlay annotations
  *   files/cases/<id>/derived-*.png    outputs
  *   files/reports/<name>.pdf          generated reports
  *
@@ -352,6 +355,69 @@ class EvidenceStore(private val context: Context) {
         writeAtomically(File(dir, CHAIN_FILE), json.toString(2))
     }
 
+    /**
+     * Reads the annotations saved with an exhibit. Annotations are overlays and never affect the
+     * chain or the stored pixels. An unreadable file is copied aside for inspection.
+     */
+    fun loadAnnotations(item: EvidenceItem): List<Annotation> {
+        val file = File(File(root, item.id), ANNOTATIONS_FILE)
+        if (!file.exists()) return emptyList()
+        return try {
+            val json = JSONObject(file.readText())
+            val entries = json.optJSONArray("annotations") ?: JSONArray()
+            buildList {
+                for (index in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(index) ?: continue
+                    val kind = AnnotationKind.fromName(entry.optString("kind")) ?: continue
+                    add(
+                        Annotation(
+                            id = entry.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            kind = kind,
+                            startX = entry.optDouble("startX", 0.0).toFloat().coerceIn(0f, 1f),
+                            startY = entry.optDouble("startY", 0.0).toFloat().coerceIn(0f, 1f),
+                            endX = entry.optDouble("endX", 0.0).toFloat().coerceIn(0f, 1f),
+                            endY = entry.optDouble("endY", 0.0).toFloat().coerceIn(0f, 1f),
+                            text = entry.optString("text"),
+                            frameMs = if (entry.isNull("frameMs")) null else entry.optLong("frameMs")
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            runCatching {
+                file.copyTo(
+                    File(file.parentFile, "annotations-unreadable-${System.currentTimeMillis()}.json"),
+                    overwrite = true
+                )
+            }
+            emptyList()
+        }
+    }
+
+    /** Persists overlay annotations atomically. Coordinates are normalized to the image. */
+    fun saveAnnotations(item: EvidenceItem, annotations: List<Annotation>) {
+        val dir = File(root, item.id).apply { mkdirs() }
+        val entries = JSONArray()
+        annotations.forEach { annotation ->
+            entries.put(
+                JSONObject()
+                    .put("id", annotation.id)
+                    .put("kind", annotation.kind.name)
+                    .put("startX", annotation.startX.toDouble())
+                    .put("startY", annotation.startY.toDouble())
+                    .put("endX", annotation.endX.toDouble())
+                    .put("endY", annotation.endY.toDouble())
+                    .put("text", annotation.text)
+                    .put("frameMs", annotation.frameMs ?: JSONObject.NULL)
+            )
+        }
+        val json = JSONObject()
+            .put("version", 1)
+            .put("savedAt", System.currentTimeMillis())
+            .put("annotations", entries)
+        writeAtomically(File(dir, ANNOTATIONS_FILE), json.toString(2))
+    }
+
     /** Recomputes the hash of the stored original and compares it with the value recorded at import. */
     fun verify(item: EvidenceItem): Pair<Boolean, String> {
         val file = originalFile(item) ?: return false to "Original file is missing."
@@ -516,6 +582,7 @@ class EvidenceStore(private val context: Context) {
 
     companion object {
         private const val CHAIN_FILE = "chain.json"
+        private const val ANNOTATIONS_FILE = "annotations.json"
 
         @Suppress("DEPRECATION")
         fun appVersion(context: Context): String =

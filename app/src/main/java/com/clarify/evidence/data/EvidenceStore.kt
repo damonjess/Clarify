@@ -7,10 +7,14 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
+import com.clarify.evidence.media.FilterInstance
+import com.clarify.evidence.media.FilterType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -37,13 +41,30 @@ data class EvidenceItem(
     val height: Int?,
     val durationMs: Long?,
     val details: List<Pair<String, String>>,
-    val operations: List<Operation>
+    val operations: List<Operation>,
+    val frameRate: Double? = null
 )
+
+/** A saved output plus the details needed to report it. */
+data class ExportResult(
+    val item: EvidenceItem,
+    val file: File,
+    val sha256: String
+)
+
+/** An exhibit together with its saved filter chain, for the browser list. */
+data class ExhibitListing(
+    val item: EvidenceItem,
+    val chain: List<FilterInstance>
+) {
+    val activeFilters: Int get() = chain.count { it.enabled }
+}
 
 /**
  * Everything lives in the app's private storage:
  *   files/cases/<id>/original.<ext>   the untouched copy
  *   files/cases/<id>/meta.json        hash, details and the operation log
+ *   files/cases/<id>/chain.json       the saved, non-destructive filter chain
  *   files/cases/<id>/derived-*.png    outputs
  *   files/reports/<name>.pdf          generated reports
  *
@@ -59,6 +80,45 @@ class EvidenceStore(private val context: Context) {
             .filter { it.isDirectory }
             .mapNotNull { readMeta(it) }
             .sortedByDescending { it.ingestedAt }
+    }
+
+    fun listings(): List<ExhibitListing> = items().map { ExhibitListing(it, loadChain(it)) }
+
+    /**
+     * Files named by the processing log. Publishing a file and logging it are separate writes, so
+     * only offer files that have a provenance entry: a crash between the two must not present an
+     * unlogged output as if it were accounted for.
+     */
+    private fun loggedNames(item: EvidenceItem): Set<String> =
+        item.operations.mapNotNull { it.output?.substringBefore(" · ") }.toSet()
+
+    /** Rendered PNGs written by previous exports, newest first. */
+    fun derivatives(item: EvidenceItem): List<File> {
+        val logged = loggedNames(item)
+        return (File(root, item.id).listFiles() ?: emptyArray())
+            .filter {
+                it.isFile &&
+                    it.name in logged &&
+                    it.name.startsWith("derived-") &&
+                    it.extension.equals("png", true)
+            }
+            .sortedByDescending { it.lastModified() }
+    }
+
+    /** PDF reports previously generated for this exhibit, newest first. */
+    fun reports(item: EvidenceItem): List<File> {
+        val base = item.name.substringBeforeLast('.').take(20)
+        val prefix = "report-$base-${item.id.take(8)}-"
+        val logged = loggedNames(item)
+        val directory = File(context.filesDir, "reports")
+        return (directory.listFiles() ?: emptyArray())
+            .filter {
+                it.isFile &&
+                    it.name in logged &&
+                    it.extension.equals("pdf", true) &&
+                    it.name.startsWith(prefix)
+            }
+            .sortedByDescending { it.lastModified() }
     }
 
     fun item(id: String): EvidenceItem? = readMeta(File(root, id))
@@ -103,6 +163,7 @@ class EvidenceStore(private val context: Context) {
         var width: Int? = null
         var height: Int? = null
         var durationMs: Long? = null
+        var frameRate: Double? = null
 
         if (kind == "image") {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -113,12 +174,29 @@ class EvidenceStore(private val context: Context) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(target.absolutePath)
-                durationMs = retriever
+                val duration = retriever
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                durationMs = duration
                 width = retriever
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
                 height = retriever
                     .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                val captureRate = retriever
+                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)
+                    ?.toDoubleOrNull()
+                val frameCount = if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    retriever
+                        .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)
+                        ?.toLongOrNull()
+                } else {
+                    null
+                }
+                frameRate = captureRate?.takeIf { it.isFinite() && it > 0.0 && it < 1000.0 }
+                    ?: if (frameCount != null && duration != null && duration > 0) {
+                        frameCount * 1000.0 / duration
+                    } else {
+                        null
+                    }
             } catch (_: Throwable) {
                 // Unsupported container: the file is still preserved and hashed.
             } finally {
@@ -132,6 +210,7 @@ class EvidenceStore(private val context: Context) {
         details += "Type" to kind
         if (width != null && height != null) details += "Dimensions" to "$width x $height"
         if (durationMs != null) details += "Duration" to formatDuration(durationMs)
+        if (frameRate != null) details += "Frame rate" to String.format(Locale.US, "%.3f fps", frameRate)
         details += "Bytes" to size.toString()
         details += "SHA-256" to hash
         details += "Imported at" to formatTimestamp(System.currentTimeMillis())
@@ -152,7 +231,8 @@ class EvidenceStore(private val context: Context) {
             details = details,
             operations = listOf(
                 Operation(System.currentTimeMillis(), "Import", "Copied from source and hashed", target.name)
-            )
+            ),
+            frameRate = frameRate
         )
         writeMeta(item)
         return item
@@ -166,18 +246,110 @@ class EvidenceStore(private val context: Context) {
         return updated
     }
 
-    /** Writes an adjusted copy next to the original and records what produced it. */
+    /**
+     * Writes an adjusted copy next to the original and records what produced it. The PNG is encoded
+     * into a temp file, hashed, then renamed, so a crash or full disk never leaves a partial file
+     * that the output list would offer to share.
+     */
     fun exportDerivative(
         item: EvidenceItem,
         bitmap: Bitmap,
         tool: String,
         detail: String
-    ): EvidenceItem {
+    ): ExportResult {
         val dir = File(root, item.id).apply { mkdirs() }
-        val file = File(dir, "derived-${System.currentTimeMillis()}.png")
-        FileOutputStream(file).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-        val hash = sha256(file)
-        return addOperation(item, tool, detail, "${file.name} · SHA-256 $hash")
+        var stamp = System.currentTimeMillis()
+        var file = File(dir, "derived-$stamp.png")
+        while (file.exists()) {
+            stamp += 1
+            file = File(dir, "derived-$stamp.png")
+        }
+        val temp = File(dir, "${file.name}.tmp")
+        try {
+            FileOutputStream(temp).use { out ->
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    error("The rendered image could not be encoded.")
+                }
+                out.flush()
+                out.fd.sync()
+            }
+            val hash = sha256(temp)
+            moveAtomically(temp, file)
+            val updated = addOperation(item, tool, detail, "${file.name} · SHA-256 $hash")
+            return ExportResult(updated, file, hash)
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    // ---------- filter chain ----------
+
+    /**
+     * Reads the chain saved with an exhibit. Chains are written atomically, so a chain that cannot
+     * be parsed is copied aside before an empty chain is returned: the unreadable state is kept
+     * for inspection rather than silently discarded.
+     */
+    fun loadChain(item: EvidenceItem): List<FilterInstance> {
+        val file = File(File(root, item.id), CHAIN_FILE)
+        if (!file.exists()) return emptyList()
+        return try {
+            val json = JSONObject(file.readText())
+            val entries = json.optJSONArray("filters") ?: JSONArray()
+            buildList {
+                for (index in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(index) ?: continue
+                    val type = FilterType.fromName(entry.optString("type")) ?: continue
+                    val params = type.defaults().toMutableMap()
+                    val saved = entry.optJSONObject("params") ?: JSONObject()
+                    type.params.forEach { param ->
+                        if (saved.has(param.key)) {
+                            params[param.key] = param.clamp(
+                                saved.optDouble(param.key, param.default.toDouble()).toFloat()
+                            )
+                        }
+                    }
+                    add(
+                        FilterInstance(
+                            id = entry.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            type = type,
+                            enabled = entry.optBoolean("enabled", true),
+                            params = params
+                        )
+                    )
+                }
+            }
+        } catch (_: Throwable) {
+            runCatching {
+                file.copyTo(
+                    File(file.parentFile, "chain-unreadable-${System.currentTimeMillis()}.json"),
+                    overwrite = true
+                )
+            }
+            emptyList()
+        }
+    }
+
+    /** Persists the chain with the exhibit. The original bytes are untouched. */
+    fun saveChain(item: EvidenceItem, chain: List<FilterInstance>) {
+        val dir = File(root, item.id).apply { mkdirs() }
+        val filters = JSONArray()
+        chain.forEach { filter ->
+            val params = JSONObject()
+            filter.params.forEach { (key, value) -> params.put(key, value.toDouble()) }
+            filters.put(
+                JSONObject()
+                    .put("id", filter.id)
+                    .put("type", filter.type.name)
+                    .put("enabled", filter.enabled)
+                    .put("params", params)
+            )
+        }
+        val json = JSONObject()
+            .put("version", 1)
+            .put("savedAt", System.currentTimeMillis())
+            .put("filters", filters)
+
+        writeAtomically(File(dir, CHAIN_FILE), json.toString(2))
     }
 
     /** Recomputes the hash of the stored original and compares it with the value recorded at import. */
@@ -222,9 +394,41 @@ class EvidenceStore(private val context: Context) {
                 height = if (json.isNull("height")) null else json.getInt("height"),
                 durationMs = if (json.isNull("durationMs")) null else json.getLong("durationMs"),
                 details = details,
-                operations = operations
+                operations = operations,
+                frameRate = if (json.isNull("frameRate")) {
+                    null
+                } else {
+                    json.optDouble("frameRate").takeIf { it.isFinite() }
+                }
             )
         }.getOrNull()
+    }
+
+    /** Writes small state files through a temp file so a crash cannot truncate the audit data. */
+    private fun writeAtomically(target: File, text: String) {
+        target.parentFile?.mkdirs()
+        // A unique temp per writer: autosave, export, report and back handling can overlap, and a
+        // shared chain.json.tmp lets one writer truncate another before the atomic move.
+        val temp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
+        try {
+            temp.writeText(text)
+            moveAtomically(temp, target)
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
+    }
+
+    private fun moveAtomically(source: File, target: File) {
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: Throwable) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
     }
 
     private fun writeMeta(item: EvidenceItem) {
@@ -254,8 +458,9 @@ class EvidenceStore(private val context: Context) {
             .put("durationMs", item.durationMs ?: JSONObject.NULL)
             .put("details", detailsJson)
             .put("operations", operationsJson)
+            .put("frameRate", item.frameRate ?: JSONObject.NULL)
         val dir = File(root, item.id).apply { mkdirs() }
-        File(dir, "meta.json").writeText(json.toString(2))
+        writeAtomically(File(dir, "meta.json"), json.toString(2))
     }
 
     private fun displayName(uri: Uri): String {
@@ -310,6 +515,14 @@ class EvidenceStore(private val context: Context) {
     }
 
     companion object {
+        private const val CHAIN_FILE = "chain.json"
+
+        @Suppress("DEPRECATION")
+        fun appVersion(context: Context): String =
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull().orEmpty()
+
         private val VIDEO_EXTENSIONS = setOf(
             "mp4", "mov", "m4v", "mkv", "avi", "3gp", "3g2", "ts", "mts", "m2ts", "webm", "wmv", "flv"
         )

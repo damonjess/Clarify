@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- A chain-viewer frame with a luminance ramp and a sampling point. -->
+    <path
+        android:pathData="M28,30 L80,30 A6,6 0 0 1 86,36 L86,72 A6,6 0 0 1 80,78 L28,78 A6,6 0 0 1 22,72 L22,36 A6,6 0 0 1 28,30 Z"
+        android:fillColor="#00000000"
+        android:strokeColor="#4DA3FF"
+        android:strokeWidth="4" />
+    <path
+        android:pathData="M30,70 L46,54 L58,65 L68,52 L80,65"
+        android:fillColor="#00000000"
+        android:strokeColor="#E8EDF3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4" />
+    <path
+        android:pathData="M38,42 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0"
+        android:fillColor="#4DA3FF" />
+</vector>

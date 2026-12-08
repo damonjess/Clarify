@@ -1,36 +1,93 @@
-# Clarify — forensic photo & video review (v0.1)
+# Clarify — forensic photo & video review (v0.2)
 
 An Android app for reviewing photo and video exhibits without ever touching the original file.
-Built for a phone running Android 17 / MagicOS 11.
+The examination workspace follows the **chain-of-filters** model used by professional forensic
+suites such as Amped FIVE, adapted to a phone: every process is a filter on a non-destructive
+chain, with a library, per-filter settings, a history strip, a viewer with show-input comparison
+and a report that records the chain.
 
-## What it does today
+Amped FIVE is a product of Amped Software. Clarify is an independent app and is not affiliated
+with Amped Software.
 
-- **Import** a photo or video from anywhere the system file picker can reach (USB-C card reader,
-  Downloads, a connected camera, cloud drive). The file is copied into the app's private storage
-  once, and its **SHA-256 hash is computed during that copy**.
-- **Review** the picture with **non-destructive adjustments**: brightness, contrast, saturation,
-  grayscale and invert. The stored original is never rewritten.
-- **Videos**: scrub to any point and pull the frame at that moment out as a still, then treat it
-  like a photo.
-- **Export** an adjusted still as a new PNG next to the original. The exact parameter values are
-  written into the operation log along with the hash of the new file.
-- **Verify** the stored original against the hash recorded at import — the tamper check.
-- **Report**: generate a PDF containing the exhibit details, EXIF summary, hash, verification
-  result and the full processing log, then share it.
-- Every action is timestamped in a per-exhibit operation log.
+## The workflow
+
+1. **Import** a photo or video from anywhere the system file picker can reach (USB-C card reader,
+   Downloads, a connected camera, cloud drive). The file is copied into private storage once, and
+   its **SHA-256 hash is computed during the copy**.
+2. **Build a chain.** Open the exhibit, pick a filter from *Filters* (Adjust / Correct / Filter),
+   and it is appended to Chain 1. Every step can be configured, bypassed, duplicated, re-ordered
+   or deleted at any time. Filters are never baked into the source.
+3. **Tune it in Filter Settings.** Each filter exposes a small, explicit set of parameters with
+   live values. Disabled steps stay in the chain but are skipped.
+4. **Compare with the input.** *Show Input* bypasses the whole chain in the viewer without
+   changing the chain, so the original can be judged side by side with the output.
+5. **Inspect the frame.** Zoom the worked preview from fit to 12×, pan with one finger, and
+double-tap to return to fit. The viewer never pretends to be source-pixel-accurate: the tab says
+`PREVIEW`, and the *Pixel* control maps one preview pixel to one screen pixel. Videos get a
+timeline that steps by the container's reported frame rate, or shows a 40 ms step when the file
+does not report one.
+6. **Export** a rendered PNG next to the original. The exact enabled chain, in order, the rendered
+pixel dimensions and the hash of the new file are written into the operation log. The ribbon's
+*Share* action (and *Info → Exported stills*) hands the PNG to another app so it is not trapped in
+private storage.
+7. **Verify** the stored original against the hash recorded at import — the tamper check.
+8. **Report** a PDF containing the exhibit details, software version, EXIF summary, hash,
+   verification result, a source/chain-output comparison at the examined video frame, the full
+   saved filter chain (including bypassed steps) and the processing log. The PDF is kept in report
+   storage, listed under *Info → Generated reports* so it can be shared again, and its own SHA-256
+   is appended to the processing log.
+
+The chain itself is saved with the exhibit in `chain.json`. Adding, moving, disabling or tuning a
+filter updates that state; export, verification and report generation append timestamped entries
+to the operation log. Undo keeps the last 20 actions and coalesces a parameter drag into one step;
+the History header names the action it will undo. On a wide screen the workspace becomes a two-pane layout with the viewer on
+the left and the filter panels on the right, like a desktop suite; the chain is then selected from
+the History tab.
+
+## Filter library
+
+| Group | Filters |
+| --- | --- |
+| **Adjust** | Brightness / Contrast, Exposure, White Balance, Saturation, Levels, Smart Adjust |
+| **Correct** | Unsharp Mask, Denoise, Rotate / Flip |
+| **Filter** | Grayscale, Invert, Edge Detect, Posterize, Pixelate |
+
+The engine is deliberately deterministic:
+
+- tonal and colour filters are fixed per-pixel mappings (LUTs / channel maths);
+- Unsharp Mask and Denoise use a separable box kernel, with Unsharp Mask adding the high-frequency
+  difference back over a threshold;
+- Edge Detect is a fixed Sobel operator on luminance;
+- Rotate / Flip only relocates pixels and never resamples;
+- Pixelate averages fixed square blocks;
+- Smart Adjust is a global 0.5–99.5% luminance stretch with a strength blend, not a generative or
+  locally hallucinated enhancement.
+
+Spatial radii and block sizes are quoted at a **1440 px reference long edge** and scale with the
+render size, so a 2 px unsharp radius looks the same in the preview and in a larger export. The
+engine is covered by JVM unit tests (`./gradlew :app:testDebugUnitTest`).
+
+Nothing is added, removed or generated. Bypassed filters are recorded in the report but do not
+contribute to the render.
 
 ## What it does not do yet
 
 - No proprietary CCTV/DVR container support (that needs FFmpeg, phase 2).
-- No deconvolution, denoise, CLAHE, stabilization, frame averaging or measurement.
-- No GPU shader pipeline — adjustments are linear pixel operations, not a filter engine.
-- No chain-of-custody signing, no external timestamping, no validation harness.
+- No deconvolution, CLAHE, stabilization, frame averaging, super resolution, object tracking,
+  photogrammetry or measurement tools.
+- No video playback: clips are scrubbed and single frames are examined.
+- No GPU shader pipeline; filters run on the CPU at a bounded preview/export size. A long spatial
+  chain can take a few hundred milliseconds to re-render on a phone.
+- No chain folders, presets, bookmarks or multi-chain projects.
+- No redo; the bounded 20-step undo stack moves backwards only.
+- Pixelate is not a certified redaction.
+- No chain-of-custody signing, external timestamping or validation harness.
 - Single-user, on-device storage; no case management across exhibits.
 
 ## Opening and running it
 
 1. Install Android Studio (the current release supports API 37).
-2. **File → Open** and choose this folder (`clarify`).
+2. **File → Open** and choose this folder (`clarify-android`).
 3. Let Android Studio sync. It will download the Gradle wrapper, the Android SDK platform 37.1
    and the Compose libraries the first time.
 4. On the phone: Settings → About phone → tap *Build number* seven times, then enable
@@ -44,21 +101,49 @@ Command line alternative, with the phone connected:
 adb shell am start -n com.clarify.evidence/.MainActivity
 ```
 
+Run the engine tests on the JVM:
+
+```
+./gradlew :app:testDebugUnitTest
+```
+
 ## Where the pieces live
 
 | Path | What it is |
 | --- | --- |
-| `data/EvidenceStore.kt` | Import, hashing, JSON metadata, operation log, export, verification |
-| `media/Imaging.kt` | Bitmap decoding, EXIF rotation, adjustment maths |
-| `media/VideoFrames.kt` | Frame extraction from video |
-| `report/Report.kt` | PDF report writer |
-| `ui/DetailScreen.kt` | Preview, sliders, export, verify, report |
-| `MainActivity.kt` | Exhibit list and import flow |
+| `media/Filters.kt` | Filter types, parameters, chain model and the pixel engine |
+| `data/EvidenceStore.kt` | Import, hashing, chain persistence, JSON metadata, log, export, verification |
+| `media/Imaging.kt` | Bounded bitmap decoding and EXIF rotation |
+| `media/VideoFrames.kt` | Frame extraction and preview scaling |
+| `media/FiltersTest.kt` | JVM tests for point operations, rotations, blur, chain order and bypass |
+| `report/Report.kt` | PDF report writer: chain snapshot, comparison page, version and file hash |
+| `ui/DetailScreen.kt` | Workspace: header, ribbon, viewer, chain strip, tabs and actions |
+| `ui/Viewer.kt` | Zoom/pan viewer with chain tab and show-input overlay |
+| `ui/Panels.kt` | Filter library, filter settings, history, video timeline, histogram and info |
+| `ui/Theme.kt`, `ui/Icons.kt`, `ui/Controls.kt` | Workbench styling, line icons and dense parameter controls |
+| `MainActivity.kt` | Project browser, import flow, search, sort and thumbnails |
+| `res/mipmap-anydpi-v26/ic_launcher.xml` | Adaptive launcher icon |
 
 ## Design notes worth keeping
 
 - The original is written once with `fd.sync()` before anything reads it, then hashed as it is
   copied. Every later file is additive.
-- Bitmaps are decoded at a bounded size (2048 px for display, up to 6000 px for export) so a
-  200 MP still does not exhaust the memory budget Android 17 enforces.
+- The saved chain and `meta.json` are written atomically (temp file + `ATOMIC_MOVE`). If a chain
+  cannot be parsed, it is copied aside as `chain-unreadable-<time>.json` before an empty chain is
+  shown, so the unreadable state is not silently thrown away.
+- Previews are decoded at up to a 1280 px long edge. Exports use the stored source below a 4096 px
+  sampling bound; because sampling halves the source, the rendered size can be below that bound,
+  and the actual dimensions are recorded in the operation log. The manifest enables `largeHeap`.
+- The filter engine works on reused `IntArray` frames; spatial filters allocate the working frame
+  plus one blur buffer (the box blur creates its own row-pass temporary). It is a sliding-window
+  O(n) pass, so radius does not change render time dramatically.
+- Export and report snapshot the chain and frame time before starting, and flush `chain.json`
+  first, so the output and its logged snapshot describe the same chain and frame even if the UI is
+  touched during the operation. `chain.json` remains the current working state and may legitimately
+  move on after an output is written; the output's log entry is its immutable provenance.
+- Exported PNGs and generated PDFs are encoded into a temp file, synced, hashed and atomically
+  renamed. Output lists show only files named by a processing-log entry, so an interrupted
+  operation cannot leave a partial file (or an unlogged file) offered for sharing.
+- Report images are decoded from the source at report time, not borrowed from the live viewer, so
+  pressing Report immediately after scrubbing a video records the frame that was selected.
 - Anything long-running belongs in a foreground service before this app handles hour-long video.

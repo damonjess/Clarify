@@ -17,6 +17,7 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import kotlin.math.roundToInt
 
 /** A generated report plus the hash of the exact PDF that was written. */
 data class ReportOutput(val file: File, val sha256: String)
@@ -210,7 +211,7 @@ object Report {
                         canvas.drawLine(endX - 4f, endY, endX + 4f, endY, annotationInk)
                         val pixels = annotation.lengthPx(bitmap.width, bitmap.height)
                         drawReportLabel(
-                            "${pixels.toInt()} px",
+                            "${pixels.roundToInt()} px",
                             (startX + endX) / 2f,
                             (startY + endY) / 2f - 4f,
                             image
@@ -231,7 +232,11 @@ object Report {
             val boxWidth = (PAGE_WIDTH - 2 * LEFT - gap) / 2f
             val boxHeight = 240f
             val captionHeight = 22f
-            if (y + boxHeight + captionHeight > PAGE_HEIGHT - BOTTOM) newPage()
+            if (y + boxHeight + captionHeight > PAGE_HEIGHT - BOTTOM) {
+                newPage()
+                line("4. VISUAL COMPARISON (CONTINUED)", section)
+                spacer(6f)
+            }
             val top = y
 
             fun draw(bitmap: Bitmap, left: Float): RectF? {
@@ -250,12 +255,16 @@ object Report {
                 return destination
             }
 
-            draw(source, LEFT)
+            val sourceRect = draw(source, LEFT)
             val outputRect = draw(output, LEFT + boxWidth + gap)
             if (outputRect != null && annotations.isNotEmpty()) {
                 drawReportAnnotations(outputRect, output)
             }
-            val captionY = top + boxHeight + 11f
+            val imageBottom = maxOf(
+                sourceRect?.bottom ?: top,
+                outputRect?.bottom ?: top
+            )
+            val captionY = imageBottom + 11f
             canvas.drawText("SOURCE · preview", LEFT, captionY, body)
             canvas.drawText("CHAIN OUTPUT · preview", LEFT + boxWidth + gap, captionY, body)
             y = captionY + 18f

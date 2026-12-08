@@ -516,12 +516,15 @@ fun ViewerPane(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(7.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 5.dp, vertical = 3.dp)
             ) {
                 Text(
                     exhibitName,
                     fontSize = 8.5.sp,
                     fontFamily = FontFamily.Monospace,
-                    color = Workbench.Faint,
+                    color = Workbench.Text,
                     maxLines = 1
                 )
                 frameMs?.let {
@@ -549,7 +552,11 @@ fun ViewerPane(
 
             if (annotationTool != AnnotationTool.OFF && !showInput) {
                 Text(
-                    "ANNOTATION MODE · DRAG ON IMAGE",
+                    when (annotationTool) {
+                        AnnotationTool.TEXT -> "ANNOTATION MODE · TAP TO PLACE LABEL"
+                        AnnotationTool.MEASURE -> "ANNOTATION MODE · DRAG TO MEASURE"
+                        else -> "ANNOTATION MODE · DRAG ON IMAGE"
+                    },
                     fontSize = 8.sp,
                     fontFamily = FontFamily.Monospace,
                     color = Workbench.Accent,
